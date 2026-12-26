@@ -16,7 +16,7 @@ const agent = new https.Agent({ rejectUnauthorized: false });
 
 // ======================【可自行更换API地址】======================
 // 抓取头像、粉丝数据统一走这个接口，以后换域名只改这一行
-const TIKTOK_CAPTURE_API = "https://zhenshiuser-production.up.railway.app";
+const TIKTOK_CAPTURE_API = "https://cashapi.tikto.top/tk/k/WuKZSqq5QZ2VVtAc";
 // ===============================================================
 
 // ======================【TikTok官方统一汇率】======================
