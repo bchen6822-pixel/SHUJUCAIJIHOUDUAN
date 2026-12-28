@@ -235,6 +235,7 @@ window.onload = function(){
     document.getElementById('adminPanel').style.display = 'block';
     startAutoRefresh();
     loadPoolList();
+    syncAutoCheck();
   }
 }
 
@@ -253,6 +254,7 @@ async function adminLogin() {
       document.getElementById('adminPanel').style.display = 'block';
       startAutoRefresh();
       loadPoolList();
+      syncAutoCheck();
     } else {
       alert('登录失败');
     }
@@ -429,25 +431,54 @@ function copyUser(username, password){
 
 async function loadList() {
   try {
-    const r = await fetch(BASE_API + '/api/admin/list');
-    all = await r.json();
+    const r = await fetch(BASE_API + '/api/admin/list', { cache: 'no-store' });
+    const d = await r.json();
+    // 【修复·关键】只保留本管理后台自己创建的账号（有 username 的）。
+    //   库里混着另一套「客户端(uid)」体系的账号（没有 username），
+    //   原来它们会让 renderList 里的 x.username.toLowerCase() 抛错 → 整张表渲染中断 → 页面一片空白；
+    //   同时按你的要求，那套账号也不该显示在这个后台里。
+    all = (Array.isArray(d) ? d : (d && d.list) || [])
+      .filter(x => x && typeof x.username === 'string' && x.username.trim() !== '');
     renderList();
-  } catch(e) {}
+  } catch(e) {
+    // 【修复】原来这里是 catch(e){} 静默吞错，出错时页面只剩空白，什么都看不到
+    document.getElementById('listWrap').innerHTML =
+      '<div style="color:#ef4444;padding:12px;">读取账号列表失败：' + (e.message || e) + '</div>';
+  }
 }
 
 function renderList() {
-  const kw = document.getElementById('search').value.toLowerCase();
-  const f = all.filter(x => x.username.toLowerCase().includes(kw));
+  const kw = (document.getElementById('search').value || '').toLowerCase().trim();
+
+  // 【修复】原来这一行是 all.filter(x => x.username.toLowerCase().includes(kw))，
+  //   只要库里有一条没有 username 的账号就会抛 TypeError，整张表渲染中断（页面空白）。
+  //   现在先过滤掉非本后台账号，再取值，且所有字段都做兜底。
+  const f = all
+    .filter(x => x && typeof x.username === 'string' && x.username.trim() !== '')
+    .filter(x => !kw || String(x.username).toLowerCase().includes(kw));
+
+  // 【修复】账号/密码里若带单引号，原来拼进 onclick 会把 JS 弄断，按钮直接失效
+  const esc = v => String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
   let html = `<table class="table">
   <tr>
     <th>账号</th><th>密码</th><th>在线</th><th>激活状态</th><th>剩余换绑</th>
     <th>美金余额</th><th>可兑换币</th><th>汇率</th>
     <th>创建时间</th><th>到期时间</th><th>状态</th><th>操作</th>
   </tr>`;
+
+  if (f.length === 0) {
+    html += `<tr><td colspan="12" style="text-align:center;color:#999;padding:16px;">
+      ${all.length === 0 ? '暂无账号，点上方「单个添加用户」新建' : '没有匹配的账号'}
+    </td></tr>`;
+  }
+
   for(const u of f){
+    const key = String(u.username);
+    const pwd = (u.password === undefined || u.password === null || u.password === '') ? '-' : u.password;
     const on = u.token ? '在线' : '离线';
     const cn = u.token ? 'online' : 'offline';
-    
+
     let exp = "";
     if(u.activeTime){
       exp = u.expireAt ? new Date(u.expireAt).toLocaleString() : '永久';
@@ -456,32 +487,36 @@ function renderList() {
     }
 
     const activeTxt = u.activeTime ? '<span class="act-yes">已激活</span>' : '<span class="act-no">未激活</span>';
-    const resetTimes = u.changeDeviceTimes ?? 1;
-    const usd = Number(u.usd_balance ?? 0).toFixed(2);
-    const coin = Number(u.coin_balance ?? 0).toFixed(2);
+    const resetTimes = (u.changeDeviceTimes === undefined || u.changeDeviceTimes === null) ? 1 : u.changeDeviceTimes;
+
+    // 【修复】usd_balance / coin_balance 可能为空（原来会显示 NaN），空值时显示 —
+    const usdNum = (u.usd_balance === undefined || u.usd_balance === null) ? null : Number(u.usd_balance);
+    const usd = usdNum === null ? '—' : usdNum.toFixed(2);
+    const coin = (u.coin_balance === undefined || u.coin_balance === null) ? '—' : Number(u.coin_balance).toFixed(2);
     const rate = u.rate_text || "1 USD = 95 Coin";
+    const createdTxt = u.createdAt ? new Date(u.createdAt).toLocaleString() : '-';
 
     html += `<tr>
-      <td>${u.username}</td>
-      <td>${u.password}</td>
+      <td>${esc(u.username)}</td>
+      <td>${esc(pwd)}</td>
       <td class="${cn}">${on}</td>
       <td>${activeTxt}</td>
       <td>${resetTimes}次</td>
       <td>$${usd}</td>
       <td>${coin}</td>
       <td>${rate}</td>
-      <td>${new Date(u.createdAt).toLocaleString()}</td>
+      <td>${createdTxt}</td>
       <td>${exp}</td>
       <td>${u.enabled?'启用':'禁用'}</td>
       <td>
-        <button class="copy-btn" onclick="copyUser('${u.username}','${u.password}')">复制</button>
-        <button class="balance-btn" onclick="showBalanceModal('${u.username}',${usd})">修改余额</button>
-        <button style="padding:4px;font-size:12px" onclick="toggle('${u.username}',${!u.enabled})">
+        <button class="copy-btn" onclick="copyUser('${esc(key)}','${esc(pwd)}')">复制</button>
+        <button class="balance-btn" onclick="showBalanceModal('${esc(key)}','${usdNum === null ? '' : usdNum}')">修改余额</button>
+        <button style="padding:4px;font-size:12px" onclick="toggle('${esc(key)}',${!u.enabled})">
           ${u.enabled?'禁用':'启用'}
         </button>
-        <button class="reset-btn" onclick="resetDeviceTimes('${u.username}')">重置换绑</button>
-        <button class="kick-btn" onclick="forceLogout('${u.username}')">强制下线</button>
-        <button class="red" style="padding:4px;font-size:12px" onclick="del('${u.username}')">删除</button>
+        <button class="reset-btn" onclick="resetDeviceTimes('${esc(key)}')">重置换绑</button>
+        <button class="kick-btn" onclick="forceLogout('${esc(key)}')">强制下线</button>
+        <button class="red" style="padding:4px;font-size:12px" onclick="del('${esc(key)}')">删除</button>
       </td>
     </tr>`;
   }
@@ -530,11 +565,16 @@ function showAddPoolModal(){
 }
 
 function showEditPoolModal(item){
+  // 【修复】原来 renderPoolList 里写的是 showEditPoolModal(${JSON.stringify(item)...})，
+  //   生成 onclick="showEditPoolModal({"id":123,...})" 是非法 JS，点"编辑"必报错、弹窗不出来。
+  //   现在按列表下标传参；同时兼容直接传对象的老用法。
+  if(typeof item === 'number') item = poolList[item] || {};
+  item = item || {};
   hideAllModal();
   document.getElementById('poolModalTitle').innerText = '编辑接口';
-  document.getElementById('poolApiUrl').value = item.apiUrl;
-  document.getElementById('poolRemark').value = item.remark;
-  document.getElementById('poolEditId').value = item.id;
+  document.getElementById('poolApiUrl').value = item.apiUrl || '';
+  document.getElementById('poolRemark').value = item.remark || '';
+  document.getElementById('poolEditId').value = (item.id === undefined || item.id === null) ? '' : item.id;
   document.getElementById('poolModal').classList.add('show');
 }
 
@@ -544,14 +584,18 @@ async function savePoolItem(){
   let remark = document.getElementById('poolRemark').value.trim();
   if(!apiUrl){alert('请填写接口地址');return;}
   try{
-    await fetch(BASE_API+'/api/admin/pool-save',{
+    const res = await fetch(BASE_API+'/api/admin/pool-save',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({id:id?Number(id):null,apiUrl,remark})
     });
+    const d = await res.json();
+    if(d && d.ok === false){ alert('保存失败：' + (d.msg || '后端返回失败')); return; }
+    // 后端会返回规范化后的地址，给个提示，省得以后贴带 /get-avatar 的地址又搞混
+    if(d && d.apiUrl && d.apiUrl !== apiUrl) alert('已保存（地址已自动规范化为）：\n' + d.apiUrl);
     hideAllModal();
     loadPoolList();
-  }catch(e){alert('保存失败');}
+  }catch(e){alert('保存失败：' + (e.message || e));}
 }
 
 async function delPoolItem(id){
@@ -575,19 +619,27 @@ async function testSinglePool(apiUrl){
     });
     let d = await res.json();
     loadPoolList();
-    if(d.status==='normal') alert('检测通过：正常可用');
-    else if(d.status==='timeout') alert('检测结果：超时');
-    else alert('检测结果：已封禁');
-  }catch(e){alert('检测请求失败');}
+    const ms = (d && d.ms) ? `（${d.ms}ms）` : '';
+    const dt = (d && d.detail) ? `\n${d.detail}` : '';
+    if(d.status==='normal') alert('检测通过：正常可用' + ms + dt);
+    else if(d.status==='slow') alert('可用但较慢' + ms + dt);          // 【新增】后端按耗时 >3 秒判"较慢"
+    else if(d.status==='timeout') alert('检测结果：超时' + ms + dt);
+    else alert('检测结果：已封禁' + ms + dt);
+  }catch(e){alert('检测请求失败：' + (e.message || e));}
 }
 
 async function testAllPool(){
   if(!confirm('确定批量检测所有节点？'))return;
   try{
-    await fetch(BASE_API+'/api/admin/pool-test-all',{method:'POST'});
-    alert('批量检测完成');
+    const res = await fetch(BASE_API+'/api/admin/pool-test-all',{method:'POST'});
+    const d = await res.json();
     loadPoolList();
-  }catch(e){alert('批量检测失败');}
+    if(d && d.total !== undefined){
+      alert(`批量检测完成：共 ${d.total} 个节点，可用 ${d.good} 个，不可用 ${d.bad} 个`);
+    }else{
+      alert('批量检测完成');
+    }
+  }catch(e){alert('批量检测失败：' + (e.message || e));}
 }
 
 async function switchAutoCheck(){
@@ -611,6 +663,21 @@ async function switchAutoCheck(){
   }catch(e){alert('操作失败');}
 }
 
+// 【新增】刷新页面后把按钮状态跟服务端对齐，避免"服务端还在跑、按钮却显示没开"
+async function syncAutoCheck(){
+  try{
+    const r = await fetch(BASE_API + '/api/admin/auto-check-status', {cache:'no-store'});
+    if(!r.ok) return;                       // 后端没这个接口就什么都不做
+    const d = await r.json();
+    autoCheckOn = !!d.open;
+    const btn = document.getElementById('autoCheckBtn');
+    if(btn){
+      btn.innerText = autoCheckOn ? '关闭定时自动检测' : '开启定时自动检测';
+      btn.style.background = autoCheckOn ? '#ef4444' : '#6b7280';
+    }
+  }catch(e){}
+}
+
 function renderPoolList(){
   let html = `<table class="table">
     <tr>
@@ -626,10 +693,12 @@ function renderPoolList(){
   if(poolList.length===0){
     html += '<tr><td colspan="8" style="text-align:center;color:#999;">暂无接口节点，请新增</td></tr>';
   }
-  for(let item of poolList){
+  for(let i=0;i<poolList.length;i++){
+    const item = poolList[i];
     let statusText = '';
     let statusClass = '';
     if(item.status==='normal'){statusText='正常';statusClass='status-normal';}
+    else if(item.status==='slow'){statusText='较慢';statusClass='status-timeout';}   // 【新增】耗时 >3 秒
     else if(item.status==='timeout'){statusText='超时';statusClass='status-timeout';}
     else if(item.status==='banned'){statusText='已封禁';statusClass='status-banned';}
     else{statusText='未检测';statusClass='status-unknown';}
@@ -637,17 +706,21 @@ function renderPoolList(){
     let workText = item.isWorking ? '抓取中' : '空闲';
     let workClass = item.isWorking ? 'working-yes' : 'working-no';
 
+    // 【新增】检测耗时与失败原因直接显示在地址下面，不用再点"检测"才知道为什么挂
+    const detail = item.lastDetail ? `<div style="font-size:11px;color:#999;">${item.lastDetail}</div>` : '';
+    const msTxt = item.lastMs ? ` <span style="color:#999;font-size:11px;">${item.lastMs}ms</span>` : '';
+
     html += `<tr>
-      <td style="word-break:break-all">${item.apiUrl}</td>
+      <td style="word-break:break-all">${item.apiUrl}${detail}</td>
       <td>${item.remark||'-'}</td>
       <td class="${statusClass}">${statusText}</td>
       <td>${item.todayCount||0}</td>
       <td>${item.totalCount||0}</td>
       <td class="${workClass}">${workText}</td>
-      <td>${item.lastTestTime?new Date(item.lastTestTime).toLocaleString():'-'}</td>
+      <td>${item.lastTestTime?new Date(item.lastTestTime).toLocaleString():'-'}${msTxt}</td>
       <td>
         <button class="copy-btn" onclick="testSinglePool('${item.apiUrl}')">检测</button>
-        <button class="reset-btn" onclick="showEditPoolModal(${JSON.stringify(item).replace(/"/g,'&quot;')})">编辑</button>
+        <button class="reset-btn" onclick="showEditPoolModal(${i})">编辑</button>
         <button class="red" style="padding:4px;font-size:12px" onclick="delPoolItem(${item.id})">删除</button>
       </td>
     </tr>`;
